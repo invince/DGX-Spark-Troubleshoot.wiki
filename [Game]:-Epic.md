@@ -12,9 +12,12 @@
 LATEST_ZIPFILE=$(curl -s https://client-update.steamstatic.com/steam_client_publicbeta_linuxarm64 | grep -E '"file"[[:space:]]+"bins_linuxarm64_linuxarm64.zip' | cut -d '"' -f4)
 curl -o ~/Downloads/bins_linuxarm64_linuxarm64.zip "https://client-update.steamstatic.com/${LATEST_ZIPFILE}"
 ```
+
 ### 装三个官方 ARM64 工具：SLR4-arm64 (4185400) + Proton 11.0 ARM64 (4628740) + Proton Experimental (ARM64) (4427310，推荐)，含 snap→标准库注册
+
+
 ### 在steam里安装epic game launcher
-下安装包（别用官方 .exe 引导器，签名验证会挂；直接下 MSI）：
+1. 下安装包（别用官方 .exe 引导器，签名验证会挂；直接下 MSI）：
 ```shell
 curl -L -o EpicInstaller.msi "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherInstaller.msi"
 ```
@@ -61,6 +64,8 @@ export STEAM_COMPAT_LIBRARY_PATHS="/home/invince/snap/steam/common/.local/share/
 cd "$SLR4" || exit 1
 exec ./_v2-entry-point --verb=run -- "$PROTON" run "$EGS_EXE"
 ```
+
+
 ### 三个坑：data link / sdkarm64 exit 127 / EOS Overlay 崩溃
 坑 1：Assertion Failed: steam data link
 现象：启动 ARM64 客户端直接弹这个断言错误，Steam 起不来。
@@ -97,5 +102,4 @@ cp ~/snap/steam/common/.local/share/Steam/linuxarm64/* ~/.steam/sdkarm64/
 ```
 禁用后 EGS 主窗口正常渲染（实测 1546x791 "Epic Games 启动器"）。
 
-- 验证实际用的是哪个 Proton（DLL symlink 判定，别信 GUI）
 

@@ -1,12 +1,11 @@
 <!-- obsidian --><h1 data-heading="DGX Spark (ARM64): Windows 11 ARM64 VM 完整安装教程（已跑通 ✅）">DGX Spark (ARM64): Windows 11 ARM64 VM 完整安装教程（已跑通 ✅）</h1>
 <blockquote>
-<p>本来就是好玩,结果是个大坑,花了我大概2.6亿token的deepseek + 一整天的本地qwen 3.8 (后来context太长是在跑不了了)</p>
 <p><strong>状态：✅ 2026-08-19 跑通，QEMU/KVM + Win11 25H2 ARM64，安装进行到第二阶段。</strong><br>
 所有坑均为本机 (DGX Spark / GB10, Ubuntu 24.04, qemu 8.2.2) 实测。</p>
 </blockquote>
 <hr>
 <h2 data-heading="一句话">一句话</h2>
-<p><strong><code>-bios QEMU_EFI.fd</code> + Windows ISO 挂 <code>usb-storage</code> + viostor 驱动直接从 virtio-win ISO 装 = 能进安装并能认盘。</strong> 核心三件事：ISO 必须挂 usb-storage（Windows 引导环境原生支持 USB，不支持 virtio-scsi）；TPM 绕过只需 1 条注册表；驱动只从 ISO 直读，别拷贝。 然后你需要运气!!!!</p>
+<p><strong><code>-bios QEMU_EFI.fd</code> + Windows ISO 挂 <code>usb-storage</code> + viostor 驱动直接从 virtio-win ISO 装 = 能进安装并能认盘。</strong> 核心三件事：ISO 必须挂 usb-storage（Windows 引导环境原生支持 USB，不支持 virtio-scsi）；TPM 绕过只需 1 条注册表；驱动只从 ISO 直读，别拷贝。然后你需要运气 !!! </p>
 <hr>
 <h2 data-heading="前置文件（放 /home/invince/vm/win11/）">前置文件（放 /home/invince/vm/win11/）</h2>
 
@@ -76,24 +75,27 @@ win11-arm64.img | qemu-img create win11-arm64.img 60G（raw，≥52GB，25H2 要
 </ul>
 </li>
 </ol>
-<p><strong>根因</strong>：固件每次重启都要处理"可引导 CD + USB 存储枚举",这一步成功率 ~20%,与命令无关（原命令也会卡）。</p>
-<p><strong>根治</strong>：装完系统 + NetKVM 后,<strong>把两个 ISO 全摘,只留系统盘</strong>（见下"最终启动命令"）→ 固件直接认硬盘 Windows Boot Manager,不再有 CD 检测环节,100% 稳定。</p>
+<p><strong>根因（2026-08-19 实测,反直觉）</strong>：<strong>固件必须有 USB 存储设备在场,才能正确枚举 virtio-blk 系统盘</strong>。双 ISO 模式固件认出 <code>Boot0009 Windows Boot Manager</code> 正常引导;纯硬盘模式(无 USB 存储)固件把 virtio-blk 当 "UEFI Misc Device" 死循环(100% 卡,read_bytes=0 + CPU 空转,实测 3 分钟无进展)。<strong>"摘 ISO = 根治" 是错误结论,恰恰相反:两个 ISO 必须一直挂着</strong>。</p>
 <h3 data-heading="4. 装完 → OOBE">4. 装完 → OOBE</h3>
 <ul>
 <li>OOBE 要求联网 → Shift+F10 → <code>oobe\bypassnro</code> → 此时会重启, 重启依旧有概率卡, 卡的话就是关了,然后重启运行命令. 不卡应该先是 Press any key to boot from CD or DVD, 然后进入安装界面后, 选"我没有 Internet 连接" → 本地账户</li>
 <li>进桌面后：设备管理器 → 以太网控制器 → 从 virtio-win ISO 装 <code>NetKVM\w11\ARM64</code> 驱动才有网络</li>
 </ul>
-<h3 data-heading="5. 最终启动命令（装完系统 + NetKVM 后永久使用）">5. 最终启动命令（装完系统 + NetKVM 后永久使用）</h3>
-<p><strong>双 ISO 全摘,只留系统盘</strong>——固件直接认硬盘,不再有 CD 检测/枚举环节,100% 稳定:</p>
+<h3 data-heading="5. 最终启动命令（永久使用,就是安装命令本身）">5. 最终启动命令（永久使用,就是安装命令本身）</h3>
+<p><strong>双 ISO 必须一直挂着</strong>——这是唯一可用配置(两次实测成功进系统)。纯硬盘模式 100% 卡死(固件把 virtio-blk 当 "UEFI Misc Device"),不要摘 ISO:</p>
 <pre><code class="language-bash">qemu-system-aarch64 -M virt -m 8G -cpu host -smp 8 \
   -bios ./QEMU_EFI.fd -accel kvm \
   -device ramfb \
   -device qemu-xhci -device usb-kbd -device usb-tablet \
   -nic user,model=virtio-net-pci \
+  -device usb-storage,drive=install \
+  -drive if=none,id=install,format=raw,media=cdrom,file=./Win11_25H2_CN_Arm64.iso \
+  -device usb-storage,drive=virtio-drivers \
+  -drive if=none,id=virtio-drivers,format=raw,media=cdrom,file=./virtio-win.iso \
   -drive if=virtio,id=system,format=raw,file=./win11-arm64.img \
   -display gtk
 </code></pre>
-<p><strong>注意：两个 ISO 必须一起摘</strong>。只摘 Win11 留 virtio-win → 固件把 virtio-win 当 USB HARDDRIVE、系统盘当 "UEFI Misc Device",枚举更乱（实测踩坑）。</p>
+<p>启动后遇 "Press any key to boot from CD" = 等 ~10s 自动跳硬盘,别按键别杀。</p>
 <p>桌面图标：<code>~/.local/share/applications/win11-vm.desktop</code>（Show Apps 里点 "Windows 11 VM" 启动），脚本 <code>~/vm/win11/run-win11-final.sh</code>。</p>
 <hr>
 <h2 data-heading="踩坑记录（全部实测）">踩坑记录（全部实测）</h2>

@@ -21,10 +21,11 @@ Qwen3.8-27B modelopt 无投机 | ~11-12.6（短/长任务一致稳定）
 <!--EndFragment-->
 </body>
 </html>
+
 - 之前比较成熟的是使用 aeon-7的 qwen3.6 nvfp4, 配合aeon的 aeon-vllm-ultimate vllm镜像启动。配合了dflash模型做推测，效果比mtp好。
 - 但是这里有个坑， qwen3.6 35b a3b开启dflash，会经常进入死循环，而且指令执行能力不行，反复强调别打印用户名密码，就是做不到。27b+dflash或者单开35b a3b用下来没问题。 27b+dflash用下来是最好的。
 - 目前在试各类qwen 3.8 27b nvfp4. 但是目前mtp没成功， dflash效果也不好（因为我还没找到qwen 3.8版训练的dflash)
-- 根因：MTP 头结构与 vLLM 的 Qwen3_5MTP 实现不匹配，加载时断言崩溃。
+- 截至2026/08/19  根因：MTP 头结构与 vLLM 的 Qwen3_5MTP 实现不匹配，加载时断言崩溃。
 
 具体：Qwen3.8-27B 所有变体（AEON-7 官方 BF16、JonathanColetti、joshebbs、sakamakismile、hwkranger、aday777）的 MTP 头 q_proj 都是 48 heads [12288, 5120]，而 vLLM（AEON 0.26.0 和官方 0.27.1 都实测过）的 Qwen3_5MTP 按 config 里的 24 heads 构建 fused qkv → load_merged_column_weight 断言必崩。
 

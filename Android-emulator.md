@@ -48,6 +48,28 @@ E hwcomposer: *** hwc_wayland_thread: Wayland client was disconnected
 - **高度上限**: GNOME 限制窗口 ≤ 屏幕可用高度 (1440p 屏约 ≤1273px), 超了照样崩 → 2340/1600 高分在这台机器无解
 - 低分辨率本身也是软渲染下流畅的关键
 
+### ⚠️ 2026-08-21 新坑：1080p 屏下 720x1200 超屏 → hwc 崩（已解决 → 720x850）
+
+**症状**：launcher 点了没反应，容器 zygote restarting 循环，logcat 报：
+```
+wayland-hwc: xdg_surface geometry (720 x 1200) does not match the configured maximized state (825 x 852)
+hwcomposer: Wayland client was disconnected → hwc abort → surfaceflinger/system_server 崩
+```
+
+**根因**：屏幕从 1440p 换成 **1920x1080** 后，weston 请求 720x1232 **比屏幕还高** → Mutter 强制把窗口缩到 853x950（内容 825x852）→ hwc geometry 不匹配。720x1200 配方只在 1440p 屏有效。
+
+**修复（三处同步）**：分辨率改 720x850（weston 882 总高 < 1080 安全）
+1. 容器 persist：`lxc-attach ... -- setprop persist.waydroid.width 720; setprop persist.waydroid.height 850; setprop persist.waydroid.dpi 320`
+2. `/var/lib/waydroid/waydroid.prop` 追加三行（**该文件被 make_prop 重写后不保留自定义行**，launcher 读不到会 fallback 720x1200——所以第 3 步必须做）
+3. `~/.local/bin/waydroid-launcher` 的 fallback 默认值 `WD_H=1200` → `WD_H=850`（launcher 每次读 waydroid.prop，读不到用默认）
+然后 `pkill -x weston` + `waydroid container stop` + 重开 launcher。备份：`waydroid.prop.bak` / `waydroid-launcher.bak`
+
+### ⚠️ 2026-08-21 新坑：waydroid container start 是 D-Bus 守护进程
+
+- `waydroid container start` 注册 `id.waydro.Container` D-Bus 名后进 **mainloop（守护进程）**，不是一次性命令；**SIGTERM/timeout 杀它会执行 stop（连网桥一起拆）**——debug 时别前台跑它
+- 残留的 start 进程占着 D-Bus 名 → systemd 服务 `waydroid-container` 注册失败但显示 active → 容器永远不启动（状态机死锁）。排查：`dbus-send --system ... ListNames | grep waydro` 查名占用，`pkill -9` 清残留
+- **容器必须由 `waydroid show-full-ui`（session start，带 WAYLAND_DISPLAY）触发启动**——手动 systemd/lxc-start 起的容器缺 wayland 上下文，hwc 必崩
+
 ### persist props 的正确改法 (分辨率/DPI)
 
 **⚠️ 直接写 `/var/lib/waydroid/waydroid.prop` 无效**:
@@ -73,6 +95,10 @@ sudo systemctl restart waydroid-container   # 干净重启用新值
 后果: 3D 游戏 (如 GameHub/黑神话) 软渲染跑不动——游戏场景别指望 Waydroid。
 
 ## 网络 (容器 no internet)
+
+**✅ 已解决（2026-08-21 确认）**：米家 App 可连 = 当时已通；2026-08-21 实测容器内 curl https://www.baidu.com → HTTP 200 (1.03s)。当前正常流程：launcher → show-full-ui → session start 自动跑 waydroid-net.sh（建 waydroid0 192.168.240.1/24 + dnsmasq + MASQUERADE）。
+
+**2026-08-21 附加坑**：若 `waydroid0` 网桥不存在（重启后丢失/被拆），容器 lxc-start 报 `Failed to attach veth to bridge waydroid0, bridge doesn't exist`。重建：`sudo /usr/lib/waydroid/data/scripts/waydroid-net.sh start`。另外 `waydroid-forward.service` 从 2026-08-11 起处于 failed（systemd ExecStart 不能解析 `||`，`Bad argument '||'`）——但因 FORWARD policy 是 ACCEPT 实际不影响，可不管或修脚本。
 
 诊断顺序:
 1. `dig @192.168.240.1 f-droid.org` — dnsmasq 在 host, 不通则 DNS 问题

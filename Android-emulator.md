@@ -1,4 +1,4 @@
-# （弃坑，waydroid arm64镜像有bug， https://github.com/waydroid/waydroid/issues/2397）Waydroid (Android 模拟器) — DGX Spark
+# （弃坑，waydroid arm64镜像有bug， https://github.com/waydroid/waydroid/issues/2397 ）Waydroid (Android 模拟器) — DGX Spark
 
 ## 核心事实
 

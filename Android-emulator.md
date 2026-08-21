@@ -1,149 +1,110 @@
-# （弃坑，waydroid arm64镜像有bug， https://github.com/waydroid/waydroid/issues/2397 ）Waydroid (Android 模拟器) — DGX Spark
+# Android 模拟器 — DGX Spark (QEMU + LineageOS VM)
+
+> **2026-08-21 起用方案**：waydroid 已弃（ARM64 镜像级 codec bug，见下方存档），改用 **QEMU/KVM 全虚拟机** 跑 LineageOS 23.2 (Android 16)。WebView/网页/Google Play 全部正常。
 
 ## 核心事实
 
-- DGX Spark (ARM64 + NVIDIA GB10) 上以 **LXC 容器**跑 Android (Waydroid 1.6.2, arm64-only VANILLA 镜像, 无 GApps/Play, 用 F-Droid + Aurora Store)
-- X11 桌面下靠 **Weston 嵌套 Wayland** 显示; 一键启动 `~/.local/bin/waydroid-launcher`(桌面入口 "Waydroid Launcher")
-- 已验证可用组合: **persist 720x1200 + Weston 窗口 720x1232**; 仅 SwiftShader 软渲染 (GPU 转递不可用)
-- 已装应用: 微信(Island 双开)、米家、F-Droid、Island 及 LineageOS 基础应用
+- DGX Spark (ARM64 + NVIDIA GB10) 上以 **QEMU/KVM 全虚拟机** 跑 Android
+- 镜像: [jqssun/android-lineage-qemu](https://github.com/jqssun/android-lineage-qemu) `UTM-VM-lineage-23.2-20260804-jqssun-virtio_arm64only.zip`
+- KVM 加速 (物理机 + GB10 ARM VHE); **8GB RAM / 8 vCPU**; SwiftShader 软渲染 (NVIDIA 无 mesa virgl, 3D 加速不可用)
+- 已装应用: F-Droid、Aurora Store (匿名登录 Google Play)、米家 (Xiaomi Home)、Island (双开米家)、Terminator
+- 分辨率: 通过 **LineageOS 启动项 (Boot menu)** 设置 (如 1024x768 / 720x1280 / 1920x1080)
 
-## 安装与架构
+## 文件位置
 
-- Waydroid 1.6.2 (apt 安装), 镜像 `waydroid_arm64_only` VANILLA (纯 LineageOS 基础应用)
-- 配置: `/var/lib/waydroid/waydroid.prop`(root:644); LXC 配置 `/var/lib/waydroid/lxc/waydroid/config`
-- 容器网络: waydroid0 bridge (192.168.240.1/24), dnsmasq 在 host, 容器 DHCP 拿 192.168.240.x
-- 容器内数据: `~/.local/share/waydroid/data/` (host 可见)
-## 坑 waydroid只认wayland dgx os默认是x11
+| 项 | 路径 |
+|---|---|
+| VM 数据 | `~/vm/lineage/LineageOS_on_arm64.utm/Data/` (vda.qcow2 系统, vdb.qcow2 数据) |
+| 启动脚本 | `~/vm/lineage/run-lineage.sh` |
+| 启动器脚本 | `~/.local/bin/start-android-vm.sh` (智能: 已运行则激活窗口) |
+| 开始菜单图标 | `~/.local/share/applications/Android-VM.desktop` (Name="Android VM", Android 图标) |
+| 下载缓存 | `~/vm/lineage/lineage-vm.zip` (1.1GB, 已删) |
 
-## 所以，启动方式 (X11 + Weston 嵌套)
+## 启动方式
 
-桌面有 X11 时 `waydroid show-full-ui` 直接跑会报 "Wayland socket doesn't exist"。launcher 已封装完整逻辑:
+**开始菜单 (Show Applications) 搜 "Android VM"** 点击，或命令行:
+```bash
+~/.local/bin/start-android-vm.sh
+```
+- VM 已运行 → 直接激活 QEMU 窗口 (不重启)
+- VM 未运行 → 启动 run-lineage.sh
+
+直接跑底层: `cd ~/vm/lineage && bash run-lineage.sh`
+
+## run-lineage.sh 关键参数 (QEMU)
 
 ```bash
-~/.local/bin/waydroid-launcher
+qemu-system-aarch64 \
+  -machine virt,gic-version=3 \
+  -cpu host -accel kvm \
+  -m 8192 -smp 8 \
+  -device virtio-blk-pci,drive=vda,bootindex=0 \
+  -device virtio-blk-pci,drive=vdb,bootindex=1 \
+  -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0,hostfwd=tcp:0.0.0.0:5555-:5555,hostfwd=tcp:0.0.0.0:5554-:5554 \
+  -device usb-ehci,id=usb-bus \
+  -device usb-tablet,bus=usb-bus.0 \
+  -device usb-kbd,bus=usb-bus.0 \
+  -device virtio-serial -device virtio-rng-pci \
+  -chardev socket,id=charconsole,path=/tmp/lineage-console.sock,server=on,wait=off \
+  -serial chardev:charconsole \
+  -device virtio-gpu-pci -display gtk,gl=off \
+  -drive if=pflash,unit=0,file=/usr/share/AAVMF/AAVMF_CODE.fd,format=raw,readonly=on \
+  -monitor unix:/tmp/lineage-mon.sock,server,nowait -pidfile /tmp/lineage-qemu.pid
 ```
 
-脚本逻辑 (2026-08 现状):
-1. 若 Weston 已在跑 → 直接 `WAYLAND_DISPLAY=wayland-N waydroid show-full-ui`
-2. 否则清理 stale wayland socket → 读 waydroid.prop 分辨率 (默认 720x1200) → 启动 `weston --backend=x11-backend.so --width=W --height=H+32`(后台, idle-time=0)
-3. 等 Wayland socket 就绪 (≤15s) → 用 Weston 的 socket 启动 `waydroid show-full-ui`
+## 装 APK / Google Play 应用
 
-桌面入口: `~/.local/share/applications/waydroid-launcher.desktop` (Show Applications 里 "Waydroid Launcher")。
+用 **Aurora Store** (F-Droid 里装) 匿名登录 Google Play 下载。
 
-只跑 APK 不想要全屏 UI: `waydroid app install xxx.apk` / `waydroid app list` / `waydroid app launch <package>` (session 已启动时)。
+- **"app not supported" 报错** → Aurora 设置里**设备伪装 (Device Spoofing) 改成 Pixel**，绕过未认证设备检测 (QEMU 设备未过 Google 认证)
+- 安装方式可选 Session Installer (系统安装器失败时)
+- 米家: `com.xiaomi.smarthome`; Island: `com.oasisfeng.island`
 
-## 分辨率与显示 (最深的坑)
+## 分辨率调整
 
-**hwc geometry 不匹配 = 全线崩溃**: hwcomposer 请求的 xdg_surface geometry 必须**精确等于** Weston 窗口的 maximized state, 差 1px 都崩:
+在 **LineageOS 启动项 (Boot menu)** 里设置 (如 1024x768 / 720x1280 / 1920x1080)。QEMU `virtio-gpu xres/yres` 会被 Android SurfaceFlinger 覆盖，改这里无效。
 
+X 窗口大小: `xdotool windowsize <WID> W H` (受宿主屏幕 1920x1080 限制)。
+
+## 已知坑 / 教训
+
+- **必须 `usb-kbd`**: 只加 usb-tablet (鼠标) 会没有键盘输入设备 → 物理键盘打不进字
+- **`usb-tablet` + `usb-mouse` 冲突**: 两个同时挂 → 鼠标偏移打架。只留 usb-tablet (绝对坐标)
+- **console shell**: Android console (ttyAMA0) 需内核参数 `console=ttyAMA0` 才有 shell; 官方镜像默认没有, serial 只有内核日志。拿不到 root shell → **装 app 别指望 shell, 用 Aurora Store + 窗口操作**
+- **adb 不稳**: adbd 被 init.usb.configfs 反复 kill (QEMU 无 USB gadget), tcp 5555 常 offline。别依赖 adb, 用窗口 + Aurora Store
+- **8GB + highmem=off 冲突**: 官方 `-machine virt,highmem=off` 限制 32 位寻址, >4GB 内存会报错 `Addressing limited to 32 bits`。要 8GB 就**去掉 highmem=off**
+- **chardev 类型**: 是 `socket` 不是 `unix` (报 `'unix' is not a valid char driver name`)
+- **efi_vars.fd 尺寸**: UTM 打包的 327KB vs 本机 64MB AAVMF_VARS 不匹配 (报 `device requires 67108864 bytes`) → 用标准 64MB AAVMF_VARS.fd
+- **官方 QEMU_OPTS 用 `-cpu host`** (非 max)、`-machine virt,gic-version=3`。官方 `-m 2048` 是给 2GB 设计的
+
+## ADB (不可靠但可用方式)
+
+`adb connect 127.0.0.1:5555` — 有时能连 (boot 早期), 多数 offline。能连时可用 `adb shell wm size` 改分辨率。
+
+---
+
+# 【存档】Waydroid 弃坑记录 (2026-08-21 已移除)
+
+> waydroid 因**镜像级 bug** 致 WebView/网页不可用，已被上述 QEMU VM 方案取代。系统残留 (apt、`/var/lib/waydroid`、`~/.local/share/waydroid`、launcher、services、skills) 已全部删除。issue: https://github.com/waydroid/waydroid/issues/2397
+
+## 弃坑根因 (供参考)
+
+**症状**: WebView 白屏、F-Droid 正常、米家/网页 app 打不开。
+
+**根因因果链**:
 ```
-E wayland-hwc: xdg_surface geometry (1080 x 2340) does not match the configured maximized state (1024 x 568)
-E hwcomposer: *** hwc_wayland_thread: Wayland client was disconnected
-```
-
-→ hwc abort → surfaceflinger 崩 → system_server 崩 → **UI 永不显示** (只有 Weston 空桌面)。
-
-**修复公式**: persist 分辨率 W×H, Weston 窗口 `--width=W --height=H+32`(+32 补偿 Weston desktop-shell panel 高度)。已验证 720x1200 + 720x1232。
-
-- **高度上限**: GNOME 限制窗口 ≤ 屏幕可用高度 (1440p 屏约 ≤1273px), 超了照样崩 → 2340/1600 高分在这台机器无解
-- 低分辨率本身也是软渲染下流畅的关键
-
-### ⚠️ 2026-08-21 新坑：1080p 屏下 720x1200 超屏 → hwc 崩（已解决 → 720x850）
-
-**症状**：launcher 点了没反应，容器 zygote restarting 循环，logcat 报：
-```
-wayland-hwc: xdg_surface geometry (720 x 1200) does not match the configured maximized state (825 x 852)
-hwcomposer: Wayland client was disconnected → hwc abort → surfaceflinger/system_server 崩
-```
-
-**根因**：屏幕从 1440p 换成 **1920x1080** 后，weston 请求 720x1232 **比屏幕还高** → Mutter 强制把窗口缩到 853x950（内容 825x852）→ hwc geometry 不匹配。720x1200 配方只在 1440p 屏有效。
-
-**修复（三处同步）**：分辨率改 720x850（weston 882 总高 < 1080 安全）
-1. 容器 persist：`lxc-attach ... -- setprop persist.waydroid.width 720; setprop persist.waydroid.height 850; setprop persist.waydroid.dpi 320`
-2. `/var/lib/waydroid/waydroid.prop` 追加三行（**该文件被 make_prop 重写后不保留自定义行**，launcher 读不到会 fallback 720x1200——所以第 3 步必须做）
-3. `~/.local/bin/waydroid-launcher` 的 fallback 默认值 `WD_H=1200` → `WD_H=850`（launcher 每次读 waydroid.prop，读不到用默认）
-然后 `pkill -x weston` + `waydroid container stop` + 重开 launcher。备份：`waydroid.prop.bak` / `waydroid-launcher.bak`
-
-### ⚠️ 2026-08-21 新坑：waydroid container start 是 D-Bus 守护进程
-
-- `waydroid container start` 注册 `id.waydro.Container` D-Bus 名后进 **mainloop（守护进程）**，不是一次性命令；**SIGTERM/timeout 杀它会执行 stop（连网桥一起拆）**——debug 时别前台跑它
-- 残留的 start 进程占着 D-Bus 名 → systemd 服务 `waydroid-container` 注册失败但显示 active → 容器永远不启动（状态机死锁）。排查：`dbus-send --system ... ListNames | grep waydro` 查名占用，`pkill -9` 清残留
-- **容器必须由 `waydroid show-full-ui`（session start，带 WAYLAND_DISPLAY）触发启动**——手动 systemd/lxc-start 起的容器缺 wayland 上下文，hwc 必崩
-
-### persist props 的正确改法 (分辨率/DPI)
-
-**⚠️ 直接写 `/var/lib/waydroid/waydroid.prop` 无效**:
-1. 该文件每次挂载 rootfs 时被 `make_prop` 整体重写, 自定义行被删
-2. `persist.*` 值以 `/data` 为准 (`~/.local/share/waydroid/data/property/persistent_properties`), Android 读过一次即固化
-
-正确改法 (容器运行时, 立即生效并持久化):
-
-```bash
-sudo lxc-attach -P /var/lib/waydroid/lxc -n waydroid -- sh -c \
-  'setprop persist.waydroid.width 720; setprop persist.waydroid.height 1200; setprop persist.waydroid.dpi 320'
-sudo systemctl restart waydroid-container   # 干净重启用新值
+waydroid ARM64 VANILLA 镜像 (2026-04-03, 已是最新)
+  ├─ vintf manifest 声明了 android.hardware.media.omx 1.0   ← 有声明
+  └─ vendor 里根本没有 omx service 二进制/rc 文件            ← 无实现
+        ↓
+mediaserver 启动时 OmxInfoBuilder 无条件 getService(IOmxStore)
+  → hwservicemanager 尝试 lazy start → 失败 (0x20)
+  → 无限等待 (retry)
+  → getCodecList 永不返回
+  → media.module ANR 循环 → FUSE 崩 → WebView 死
 ```
 
-重置: 停容器后 `rm -f ~/.local/share/waydroid/data/property/persistent_properties`。
-
-## GPU 渲染
-
-**⚠️ 最终结论 (NVIDIA ARM64/GB10): GPU 转递不可用, 保持 SwiftShader 软渲染。**
-
-曾试 `ro.hardware.gralloc=gbm` + `ro.hardware.egl=mesa`: warm 容器碰巧能跑 (假象), **冷启动必崩** (hwc wayland 线程初始化失败)。已回滚。缓解卡顿靠降分辨率, 不是开 GPU。
-
-后果: 3D 游戏 (如 GameHub/黑神话) 软渲染跑不动——游戏场景别指望 Waydroid。
-
-## 网络 (容器 no internet)
-
-**✅ 已解决（2026-08-21 确认）**：米家 App 可连 = 当时已通；2026-08-21 实测容器内 curl https://www.baidu.com → HTTP 200 (1.03s)。当前正常流程：launcher → show-full-ui → session start 自动跑 waydroid-net.sh（建 waydroid0 192.168.240.1/24 + dnsmasq + MASQUERADE）。
-
-**2026-08-21 附加坑**：若 `waydroid0` 网桥不存在（重启后丢失/被拆），容器 lxc-start 报 `Failed to attach veth to bridge waydroid0, bridge doesn't exist`。重建：`sudo /usr/lib/waydroid/data/scripts/waydroid-net.sh start`。另外 `waydroid-forward.service` 从 2026-08-11 起处于 failed（systemd ExecStart 不能解析 `||`，`Bad argument '||'`）——但因 FORWARD policy 是 ACCEPT 实际不影响，可不管或修脚本。
-
-诊断顺序:
-1. `dig @192.168.240.1 f-droid.org` — dnsmasq 在 host, 不通则 DNS 问题
-2. `cat /proc/sys/net/ipv4/ip_forward` 应为 1
-3. `sudo iptables -L FORWARD -n -v` + `-t nat -L POSTROUTING` **+ legacy 表也要看** (`iptables-legacy`, Ubuntu 24.04 双框架坑)
-
-已知坑 (本机实测):
-- **Docker FORWARD policy DROP**: host 有 docker 时流量被挡 → 加 FORWARD ACCEPT 规则, 持久化 systemd oneshot `waydroid-forward.service` (`After=docker.service`)
-- **legacy/nft 双 netfilter 框架**: waydroid-net.sh 的 MASQUERADE 可能落在 iptables-legacy 表, docker 规则在 nft 表 → 两套都要加规则; 看 FORWARD 链计数器判断流量实际走哪套
-- **host→容器 ping 不通是正常** (Android netd 防火墙), 不能据此判断断网
-
-## 冷启动崩溃 (cgroup 只读)
-
-`lxc.mount.auto = cgroup:ro` 时**冷启动必崩** (warm 容器不触发, 极具迷惑性)。dmesg:
-
-```
-init: createProcessGroup(1000, 4058) failed for service 'surfaceflinger': Read-only file system
-```
-
-修复: `/var/lib/waydroid/lxc/waydroid/config` 里 `cgroup:ro` → `cgroup:rw` (改前 cp 备份)。
-
-## 应用安装与多开
-
-```bash
-curl -sL -o /tmp/F-Droid.apk https://f-droid.org/F-Droid.apk
-waydroid app install /tmp/F-Droid.apk   # 无需 UI
-waydroid app list | grep -i fdroid
-```
-
-APK 可靠来源 (本机实测):
-- **微信**: 官网 arm64 直链 dldir1v6.qq.com (weixin*_arm64.apk, ~266MB)
-- **米家**: 小米商店网页 app.mi.com 取 appId → `curl -sIL https://app.mi.com/download/<appId>` 302 到官方 CDN
-- **Island** (双开工具): GitHub release oasisfeng/island
-- F-Droid repo 直链对部分包 404 (Island/Shelter/Aurora 不在), 别浪费时间
-
-**多开 (微信双开)**: Island v6.2.1 + Android work profile = 双实例。主实例直接开微信, Island 里创建工作资料后装第二个微信、从 Island 打开。微信不依赖 GMS。
-
-已装 (2026-08 现状, ~/.local/share/applications/waydroid.*.desktop): 微信、米家、Island、F-Droid、计算器、时钟、文件、图库、设置、相机、音乐、日历、浏览器、录音机。
-
-## 调试工具
-
-- **崩溃现场**: `~/.local/share/waydroid/data/tombstones/` (每个崩溃进程一个, 头部 Cmdline + abort 原因 + backtrace) + `data/system/dropbox/`
-- **容器内执行任意命令**: `sudo lxc-attach -P /var/lib/waydroid/lxc -n waydroid -- <cmd>` (刚重启时 attach 会 Connection refused, 等 Android 起来再试)
-- **容器内 logcat**: `lxc-attach ... -- logcat -d -b main` (崩溃循环太频繁会被滚掉, 先 `logcat -c` 再抓)
-- **崩溃链条**: hwc 崩 → surfaceflinger 崩 → system_server 崩。最底层是 hwc, 优先查它的 tombstone
-- **Wayland 连接判断**: `sudo ss -xn | grep wayland` (普通用户 ss 看不到 root 进程连接, 空≠没连)
-- **截图验证**: `DISPLAY=:1 xwininfo -root -tree | grep -i weston` 拿位置尺寸 → ffmpeg x11grab 截图 → vision
-- socket 名可能顽固创建 wayland-1 而非 wayland-0, 名字不重要, show-full-ui 与 weston 一致即可
+- 为何 ccodec=1 无效: ccodec 只控制 Codec2InfoBuilder; OmxInfoBuilder 无条件执行
+- 为何删 manifest 无效: 源码实锤 hwservicemanager `lookup` 查运行时注册表, 与 manifest 无关; 客户端 `getService(retry=true)` 无限重试
+- 为何无人报告: ARM64-only + VANILLA + waydroid 1.6.2 + DGX Spark 的小众组合

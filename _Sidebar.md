@@ -4,9 +4,9 @@
 - [[LLM-SGLang-部署]]
 
 **游戏 / 模拟器**
-- [[[Game]:-Epic]]
-- [[[Game]:-Steam]]
-- [[[Game]:-Eden-switch-emulator]]
+- [[Game-Epic]]
+- [[Game-Steam]]
+- [[Game-Eden-switch-emulator]]
 
 **系统**
 - [[Android-emulator]]

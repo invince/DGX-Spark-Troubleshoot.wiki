@@ -1,6 +1,6 @@
 # 模型引擎
-- 目前使用vllm, 因为支持nvfp4，还没尝试tensorRt
-- 以前部署过llama.cpp
+- **2026-09-15 起：SGLang 为主力引擎** —— 校准 NVFP4 draft + 262144 原生上下文；vLLM 退为备用（两者互斥，同一块 128GB 统一内存只能跑一个）。选型依据见 [[LLM-引擎实测-vLLM-vs-SGLang]]，部署与排坑见 [[LLM-SGLang-部署]]
+- 历史：vLLM（先支持了 nvfp4）、更早 llama.cpp；TensorRT 未尝试
 
 # 安装
 - 图省事，之前在b站上看到个工具 https://github.com/0111/dgxspark-manager， 然后找hermes装了一下，默认集成vllm, litellm, openwebui, searchxng
@@ -37,3 +37,36 @@ Qwen3.8-27B modelopt 无投机 + 128k context x4并行 | ~11-12.6（短/长任�
 - **最终方案 = DSpark**：Doopeworld/Qwen3.8-27B-DSpark-vLLM drafter（vocab 248320 匹配主模型，block_size 7，2.6GB）+ vLLM 0.27.1 自带 dspark method（AEON 0.26.0 没有，需官方镜像）。实测：英文 fresh 12.3 / 长前缀续写 52 / 思考 29.9 t/s，无硬重启问题
 - ⚠️ **uncensored 微调版（joshebbs 等）+ 原版 DSpark drafter = 接受率崩**（实测 fresh 5 t/s 比裸跑慢，温度 0 也一样）——drafter 必须匹配主模型分布；DSpark 生态目前没有 uncensored 变体，要 uncensored 只能走 GGUF+MTP（llama.cpp/Ollama）路线
 - 坑：unsloth NVFP4 自带 FP8 KV cache（KV 容量 ×2），配 `--attention-backend flash_attn` 会启动失败，需去掉让 vLLM 自动选 triton_attn；官方 vllm-openai 镜像 ENTRYPOINT 是 ["vllm","serve"]，compose 里不能写 entrypoint: vllm（那是 AEON 镜像的写法）
+
+## 2026-09-15：引擎换代（vLLM → SGLang）
+
+**新生产配置**：`edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4`（modelopt NVFP4, rev `21565d3`）
++ `maurienne-ai/Qwen3.8-27B-DFlash2-NVFP4-RTNcal`（**校准 NVFP4** draft，1.55 GB，`DFLASH` 16 draft tokens）
++ `mem-fraction-static 0.50`、262144 原生上下文、KV cache auto（checkpoint 自带 FP8 标定）。
+端口 `:30000` 直连 / `:30001` keepalive 代理（**agent 走代理**）。
+
+**为什么换**：上游那份 "SGLang + 校准 NVFP4 + D16" 配方在 vLLM 上搬不过来 ——
+① 校准 NVFP4 draft 在 vLLM 0.28 的 dflash 路径**加载直接失败**
+（`mat1 and mat2 shapes cannot be multiplied (8192x5120 and 2560x10240)`，该 checkpoint 是给 SGLang 的打包）；
+② 把 depth 提到 16 在原 bf16 draft 上**反而更差**（draft 训练 block 是 8，出分布）。
+
+**换了以后的实际收益**（同一把冻结 battery，各跑两遍）：
+
+| 负载 | vLLM（旧） | SGLang（新） |
+|---|---|---|
+| code (EN) | 45.8 / 45.2 | **57.0 / 49.3** |
+| reasoning (FR) | 48.5 / 47.9 | **63.7 / 57.0** |
+| technical explain (FR) | **36.0 / 35.6** | 32.0 / 28.8 |
+| free prose EN/FR/DE | **21.6 / 20.4 / 23.5** | 20.3 / 19.4 / 17.4 |
+| **agent 环（8 轮/8K 前缀）** | 54.0 ms/tok, TTFT 1.2s | **43.9 ms/tok, TTFT 0.27s** |
+
+⇒ **代码/推理/agent 明显更强，散文与多语言（尤其德语）变差。**（完整数据与失败实验：[[LLM-引擎实测-vLLM-vs-SGLang]]）
+
+**配套改动**（详情见 [[LLM-SGLang-部署]]）：
+- 部署形态改为 **DGX Model Manager 的 Compose 部署** `dmm-sglang-qwen38`（面板可启停，`restart: unless-stopped` = 开机自启）
+- vLLM 容器**保留但停用**；`dgxspark-model-loader.service`（开机自拉 vLLM）已 disable
+- LiteLLM `qwen` / `qwen-fast` / `qwen-sglang-direct` → SGLang；`qwen-vllm*` 保留给备用栈
+- Hermes 两个 profile + asurada 的 qwen 都指向 LiteLLM :4000（换端点后要**全局扫兄弟机**，
+  asurada 曾留着退役端口）
+- ⚠️ **SGLang 与 ComfyUI 互斥**：ComfyUI 占 30-70 GB 统一内存会让 SGLang 静默退出（`ExitCode=0` + 重启循环）
+
